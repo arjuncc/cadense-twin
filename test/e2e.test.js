@@ -61,13 +61,15 @@ const fake = createServer(async (req, res) => {
 
 // ── twin process ──────────────────────────────────────────────────────
 let twin, port, dataDir, fakeUrl;
-function startTwin() {
+const VIEW_USER = 'viewer', VIEW_PASS = 'test-view-pass-123';
+function startTwin(extraEnv = {}) {
   twin = spawn(process.execPath, ['src/server.js'], {
     cwd: root,
     env: {
       ...process.env, PORT: String(port), DATA_DIR: dataDir, API_KEY: SECRET, IG_USER_ID: IGU, IG_ACCESS_TOKEN: 'IGAAtesttoken',
       IG_GRAPH_HOST: fakeUrl, R2_ENDPOINT: fakeUrl, R2_BUCKET: 'bucket', R2_ACCESS_KEY_ID: 'k', R2_SECRET_ACCESS_KEY: 's',
       R2_PUBLIC_BASE_URL: 'https://cdn.test', TICK_MS: '300', PUBLISH_SPACING_SEC: '0', RETRY_BASE_MS: '200', MAX_ATTEMPTS: '3', OFFLINE_WAIT_MIN: '0.03', OFFLINE_SILENCE_MIN: '0.03',
+      VIEW_USER, VIEW_PASS, ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -217,17 +219,61 @@ test('the CSV survives a restart with multi-line captions intact', async () => {
   assert.equal(rows.find((x) => x.postId === 'A').status, 'PUBLISHED');
 });
 
-test('the view shows planned reels from R2, behind a login', async () => {
-  const get = (path, auth) => fetch(`http://127.0.0.1:${port}${path}`, { headers: auth ? { Authorization: `Basic ${Buffer.from(auth).toString('base64')}` } : {}, redirect: 'manual' });
+test('the reels page: login screen, session cookie, planned reels from R2', async () => {
+  const base = `http://127.0.0.1:${port}`;
+  const get = (path, cookie) => fetch(base + path, { headers: cookie ? { Cookie: cookie } : {}, redirect: 'manual' });
+  const login = (username, password, next = '/view?all=1') =>
+    fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username, password, next }) });
   await sync([row('R', 60, { kind: 'REEL', mediaKeys: ['vid/r.mp4'], coverKey: 'img/a.jpg', caption: 'A reel <with> "markup"' }), row('E', 90)]);
-  assert.equal((await get('/view')).status, 401);
-  assert.equal((await get('/view', 'cadence:wrong')).status, 401);
-  const ok = await get('/view', 'cadence:mozhi-reels-2026');
-  assert.equal(ok.status, 200);
-  const html = await ok.text();
+
+  // not signed in: sent to the login screen, which keeps where you were going
+  const out = await get('/view');
+  assert.equal(out.status, 303);
+  assert.equal(out.headers.get('location'), '/login?next=%2Fview');
+  const screen = await (await get('/login?next=%2Fview')).text();
+  assert.match(screen, /<form method="post" action="\/login"/);
+  assert.match(screen, /Inter Variable/);
+  assert.equal((await get('/assets/inter.woff2')).headers.get('content-type'), 'font/woff2');
+  for (const p of ['/assets/../package.json', '/assets/nope.woff2', '/assets/%2e%2e%2fpackage.json']) assert.notEqual((await get(p)).status, 200);
+
+  const bad = await login(VIEW_USER, 'wrong');
+  assert.equal(bad.status, 401);
+  assert.match(await bad.text(), /Wrong username or password/);
+  assert.equal((await get('/view', 'twin_session=9999999999999.forged')).status, 303);
+  assert.equal((await login(VIEW_USER, VIEW_PASS, '//evil.test')).headers.get('location'), '/view'); // no open redirect
+
+  const ok = await login(VIEW_USER, VIEW_PASS);
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get('location'), '/view?all=1');
+  const setCookie = ok.headers.get('set-cookie');
+  assert.match(setCookie, /HttpOnly/);
+  const session = setCookie.split(';')[0];
+
+  const html = await (await get('/view', session)).text();
   assert.match(html, /<video [^>]*src="https:\/\/cdn\.test\/vid\/r\.mp4"[^>]*poster="https:\/\/cdn\.test\/img\/a\.jpg"/);
   assert.match(html, /A reel &lt;with&gt; &quot;markup&quot;/);
   assert.doesNotMatch(html, /Caption E/); // reels only by default
-  assert.match(await (await get('/view?all=1', 'cadence:mozhi-reels-2026')).text(), /Caption E/);
-  assert.equal((await get('/', 'cadence:mozhi-reels-2026')).headers.get('location'), '/view');
+  assert.match(await (await get('/view?all=1', session)).text(), /Caption E/);
+
+  const bye = await fetch(base + '/logout', { method: 'POST', redirect: 'manual', headers: { Cookie: session } });
+  assert.match(bye.headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('without VIEW_USER / VIEW_PASS the UI is off and publishing still runs', async () => {
+  const base = `http://127.0.0.1:${port}`;
+  const form = (username, password) =>
+    fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username, password }) });
+  for (const env of [{ VIEW_USER: '', VIEW_PASS: '' }, { VIEW_PASS: 'short' }]) {
+    await stopTwin();
+    await startTwin(env);
+    const page = await fetch(base + '/view', { redirect: 'manual' });
+    assert.equal(page.status, 503);
+    assert.match(await page.text(), /Sign-in isn't set up/);
+    assert.equal((await form('', '')).status, 503); // empty credentials can't sign in
+    assert.equal((await form(VIEW_USER, 'short')).status, 503);
+    assert.equal((await fetch(base + '/health')).status, 200);
+    assert.equal((await api('GET', '/schedule')).status, 200);
+  }
+  await stopTwin();
+  await startTwin();
 });

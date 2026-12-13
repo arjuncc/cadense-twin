@@ -92,7 +92,7 @@ Then restart the worker. Turning it off is the reverse: remove the lines and res
 |---|---|---|
 | `GET /health` | no auth | `{ ok, hasToken, pending, nextAt, lastSyncAt }` |
 | `POST /sync` | Bearer `API_KEY` | snapshot in (with `accessToken`); results out |
-| `GET /view` | browser login | page of the planned reels, played from R2 (`?all=1`: every post) |
+| `GET /view` | login screen (`VIEW_USER` / `VIEW_PASS`) | page of the planned reels, played from R2 (`?all=1`: every post) |
 | `POST /handoff` | Bearer `API_KEY` | one post, "post it now"; answers `PENDING` (taken), `PUBLISHING`, `PUBLISHED`, `UNCONFIRMED` or `FAILED` |
 | `PUT /media?key=…` | Bearer `API_KEY` | raw JPEG/PNG/WebP/MP4, only for keys of a pending post |
 | `GET /schedule` | Bearer `API_KEY` | every row, plus the token's kind and when it last changed (never the token) |
@@ -124,4 +124,6 @@ Every field is quoted, so multi-line captions with commas and emoji are fine. `m
 
 ## Viewing the planned reels
 
-Open `https://<your twin>/view` in a browser and sign in with user `cadence`, password `mozhi-reels-2026`. These are hardcoded in `src/view.js` for now; set `VIEW_USER` and `VIEW_PASS` in `.env` to override them. The page lists the reels waiting to go out, plays each one from R2, and shows the last 7 days below. **All posts** also shows image and carousel posts. It's read-only.
+Set `VIEW_USER` and `VIEW_PASS` (12+ characters) in `.env`, restart the twin, then open `https://<your twin>/` and sign in on the login screen. You stay signed in on that browser for 7 days (an httpOnly cookie) or until you press **Sign out**. Changing `VIEW_USER`, `VIEW_PASS` or `API_KEY` signs everyone out, and 8 wrong passwords from one address lock it out for 15 minutes. Without the two settings the UI is off: the login screen says so, nobody can sign in, and publishing is unaffected.
+
+The page lists the reels waiting to go out, plays each one from R2, and shows the last 7 days below. **All posts** also shows image and carousel posts. It's read-only.

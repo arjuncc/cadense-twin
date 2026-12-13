@@ -26,6 +26,12 @@ export const config = {
     publicBaseUrl: (e.R2_PUBLIC_BASE_URL || '').replace(/\/$/, ''),
   },
 
+  /** Sign-in for the web UI (/login, /view). Both unset: the UI is off; publishing doesn't need it. */
+  view: {
+    user: e.VIEW_USER || '',
+    pass: e.VIEW_PASS || '',
+  },
+
   /** How often the scheduler looks for due posts. */
   tickMs: num(e.TICK_MS, 20_000),
   /**
@@ -53,4 +59,13 @@ export function checkConfig() {
   for (const k of ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey', 'publicBaseUrl']) if (!config.r2[k]) missing.push(`R2_${k.replace(/[A-Z]/g, (c) => '_' + c).toUpperCase()}`);
   if (config.r2.publicBaseUrl && !/^https:\/\//.test(config.r2.publicBaseUrl)) missing.push('R2_PUBLIC_BASE_URL must start with https://');
   return missing;
+}
+
+/** Why the web UI is off, or '' when it's on. It's optional, so this never stops the app. */
+export function viewConfigProblem() {
+  const { user, pass } = config.view;
+  if (!user && !pass) return 'VIEW_USER and VIEW_PASS are not set';
+  if (!user) return 'VIEW_USER is not set';
+  if (pass.length < 12) return 'VIEW_PASS must be 12+ characters';
+  return '';
 }

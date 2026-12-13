@@ -7,24 +7,28 @@
  *   POST /handoff         "post this one now" at its time              (Authorization: Bearer API_KEY)
  *   PUT  /media?key=…     upload one file Cadence has but R2 doesn't    (Authorization: Bearer API_KEY)
  *   GET  /schedule        the schedule as stored                        (Authorization: Bearer API_KEY)
- *   GET  /view            page of the planned reels, played from R2     (browser login, see view.js)
+ *   GET  /login, /view    web UI: sign in, then the planned reels from R2 (see view.js)
  */
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { checkConfig, config } from './config.js';
+import { printBanner } from './banner.js';
+import { checkConfig, config, viewConfigProblem } from './config.js';
 import { log } from './log.js';
 import { tick } from './publisher.js';
 import { put } from './r2.js';
 import { store } from './store.js';
 import { BadRequest, handoff, isWantedKey, sync } from './sync.js';
 import { hasToken, loadToken, tokenInfo } from './token.js';
-import { viewAuthorized, viewPage } from './view.js';
+import { handleView } from './view.js';
 
+printBanner();
 const missing = checkConfig();
 if (missing.length) {
   log.error({ missing }, 'configuration incomplete, see .env.example');
   process.exit(1);
 }
+const viewOff = viewConfigProblem();
+if (viewOff) log.warn({ reason: viewOff }, 'web UI is off (sign-in not set up); publishing is unaffected');
 store.load();
 loadToken();
 
@@ -68,16 +72,7 @@ const server = createServer(async (req, res) => {
       const pending = rows.filter((r) => r.status === 'PENDING').sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
       return send(res, 200, { ok: true, hasToken: hasToken(), pending: pending.length, nextAt: pending[0]?.scheduledAt ?? null, lastSyncAt: rows.map((r) => r.syncedAt).sort().at(-1) ?? null });
     }
-    if (req.method === 'GET' && (url.pathname === '/view' || url.pathname === '/')) {
-      if (!viewAuthorized(req)) {
-        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Cadence twin", charset="UTF-8"', 'Content-Type': 'text/plain' });
-        return res.end('Sign in to see the planned reels.');
-      }
-      if (url.pathname === '/') return (res.writeHead(302, { Location: '/view' }), res.end());
-      const html = viewPage(url);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
-      return res.end(html);
-    }
+    if (await handleView(req, res, url)) return; // the web UI: /login, /logout, /view, /assets
     if (!authorized(req)) return send(res, 401, { error: 'unauthorized' });
 
     if (req.method === 'POST' && url.pathname === '/sync') {
