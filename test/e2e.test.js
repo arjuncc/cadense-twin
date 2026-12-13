@@ -216,3 +216,18 @@ test('the CSV survives a restart with multi-line captions intact', async () => {
   assert.equal(e.caption, row('E', 0).caption);
   assert.equal(rows.find((x) => x.postId === 'A').status, 'PUBLISHED');
 });
+
+test('the view shows planned reels from R2, behind a login', async () => {
+  const get = (path, auth) => fetch(`http://127.0.0.1:${port}${path}`, { headers: auth ? { Authorization: `Basic ${Buffer.from(auth).toString('base64')}` } : {}, redirect: 'manual' });
+  await sync([row('R', 60, { kind: 'REEL', mediaKeys: ['vid/r.mp4'], coverKey: 'img/a.jpg', caption: 'A reel <with> "markup"' }), row('E', 90)]);
+  assert.equal((await get('/view')).status, 401);
+  assert.equal((await get('/view', 'cadence:wrong')).status, 401);
+  const ok = await get('/view', 'cadence:mozhi-reels-2026');
+  assert.equal(ok.status, 200);
+  const html = await ok.text();
+  assert.match(html, /<video [^>]*src="https:\/\/cdn\.test\/vid\/r\.mp4"[^>]*poster="https:\/\/cdn\.test\/img\/a\.jpg"/);
+  assert.match(html, /A reel &lt;with&gt; &quot;markup&quot;/);
+  assert.doesNotMatch(html, /Caption E/); // reels only by default
+  assert.match(await (await get('/view?all=1', 'cadence:mozhi-reels-2026')).text(), /Caption E/);
+  assert.equal((await get('/', 'cadence:mozhi-reels-2026')).headers.get('location'), '/view');
+});

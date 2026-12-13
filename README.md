@@ -92,6 +92,7 @@ Then restart the worker. Turning it off is the reverse: remove the lines and res
 |---|---|---|
 | `GET /health` | no auth | `{ ok, hasToken, pending, nextAt, lastSyncAt }` |
 | `POST /sync` | Bearer `API_KEY` | snapshot in (with `accessToken`); results out |
+| `GET /view` | browser login | page of the planned reels, played from R2 (`?all=1`: every post) |
 | `POST /handoff` | Bearer `API_KEY` | one post, "post it now"; answers `PENDING` (taken), `PUBLISHING`, `PUBLISHED`, `UNCONFIRMED` or `FAILED` |
 | `PUT /media?key=…` | Bearer `API_KEY` | raw JPEG/PNG/WebP/MP4, only for keys of a pending post |
 | `GET /schedule` | Bearer `API_KEY` | every row, plus the token's kind and when it last changed (never the token) |
@@ -120,3 +121,7 @@ Every field is quoted, so multi-line captions with commas and emoji are fine. `m
 - **One Instagram account per twin** (`IG_USER_ID`). A sync for any other account gets a 409, and Cadence posts that account itself.
 - **Late changes.** A caption edit or phone handoff that doesn't change the post's state reaches the twin on the next 2-minute sync. This matters only when the laptop is off, because otherwise Cadence hands each post over at its time with the latest version.
 - **Laptop-off posts skip Cadence's checks.** The burst guard, quota reserve and dialogue cap run in Cadence's publish step. When the laptop is off, the twin posts at the times Cadence picked, which Smart distribute and Smart Hold already chose with those rules.
+
+## Viewing the planned reels
+
+Open `https://<your twin>/view` in a browser and sign in with user `cadence`, password `mozhi-reels-2026`. These are hardcoded in `src/view.js` for now; set `VIEW_USER` and `VIEW_PASS` in `.env` to override them. The page lists the reels waiting to go out, plays each one from R2, and shows the last 7 days below. **All posts** also shows image and carousel posts. It's read-only.
