@@ -1,0 +1,21 @@
+# docker compose up -d --build
+# Settings come from .env (copy .env.example). Put HTTPS in front of port 8080 (Caddy, nginx, or your host's TLS):
+# Cadence sends the Instagram token with each sync and refuses a non-https TWIN_URL.
+services:
+  twin:
+    build: .
+    image: cadence-twin
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      PORT: "8080"
+    # Only on the server itself: a reverse proxy with HTTPS (Caddy, nginx) forwards to it.
+    # Use "8080:8080" only if the host's own TLS terminates in front of the container.
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - twin-data:/data
+
+volumes:
+  twin-data:
