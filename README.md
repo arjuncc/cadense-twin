@@ -75,6 +75,14 @@ Any host that runs Docker or Node works: a small VPS, Fly.io, Railway, Render an
 2. **HTTPS.** Cadence sends the shared secret and the Instagram token with every sync, and refuses a non-https `TWIN_URL` (except localhost). Put Caddy, nginx or the host's TLS in front of port 8080.
 3. **One instance only.** The schedule file isn't shared between processes.
 
+#### Railway
+
+1. Deploy from this repo; Railway builds the `Dockerfile`.
+2. Right-click the service → **Attach volume**, mount path `/data`.
+3. Under **Variables**, add everything from `.env.example` (`API_KEY`, `IG_USER_ID`, the `R2_*` settings, `VIEW_USER`, `VIEW_PASS`), plus `RAILWAY_RUN_UID=0`. Railway mounts volumes as root and the image runs as the `node` user, so without it the twin can't write `schedule.csv`. Leave `PORT` and `DATA_DIR` alone: Railway sets `PORT`, and the image sets `DATA_DIR=/data`.
+4. **Settings → Networking → Generate domain** gives the HTTPS address to put in Cadence's `TWIN_URL`. Optionally set the health check path to `/health` (Railway ignores the Dockerfile's `HEALTHCHECK`).
+5. Keep the service at one replica.
+
 ### Turning it on in Cadence
 
 In Cadence's `.env`:
