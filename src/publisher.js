@@ -38,7 +38,7 @@ export async function tick() {
     const due = store
       .all()
       .filter((r) => r.status === 'PENDING' && isDueNow(r) && (!r.nextAttemptAt || Date.parse(r.nextAttemptAt) <= now))
-      .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+      .sort((a, b) => (b.manualAt ? 1 : 0) - (a.manualAt ? 1 : 0) || Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
     for (const r of due) {
       // Not handed over, late by more than the grace and never tried: don't post at a weak time.
       if (!r.handedAt && Number(r.attempts || 0) === 0 && now - Date.parse(r.scheduledAt) > config.missedGraceMin * 60_000) {
@@ -46,7 +46,8 @@ export async function tick() {
         log.warn({ postId: r.postId, scheduledAt: r.scheduledAt }, 'missed');
         continue;
       }
-      const wait = lastPublishAt + config.spacingSec * 1000 - Date.now();
+      // "Publish now" goes at once: no spacing after the previous post.
+      const wait = r.manualAt ? 0 : lastPublishAt + config.spacingSec * 1000 - Date.now();
       if (wait > 0) await sleep(wait);
       // A sync during the wait may have cancelled it or moved it later.
       const cur = store.get(r.postId);
@@ -60,6 +61,22 @@ export async function tick() {
   } finally {
     running = false;
   }
+}
+
+/**
+ * "Publish now" from the web UI: the twin posts a waiting post at once, before its time and without the spacing
+ * between posts. Cadence learns it from the next sync's results and records the post as published by the twin.
+ */
+export function publishNow(postId) {
+  const r = store.get(postId);
+  if (!r) return 'missing';
+  if (r.status !== 'PENDING') return 'not-waiting';
+  if (!hasToken()) return 'no-token';
+  const now = new Date().toISOString();
+  store.update(postId, { handedAt: r.handedAt || now, manualAt: now, nextAttemptAt: '' });
+  log.info({ postId, scheduledAt: r.scheduledAt }, 'publish now (web UI)');
+  setImmediate(tick); // tick() handles its own errors; if it's busy, the next one picks this up
+  return 'ok';
 }
 
 async function publishRow(postId) {
@@ -116,6 +133,11 @@ async function publishRow(postId) {
       // After an unclear publish it may be live: it stays PUBLISHING (no sync touches it) and is reconciled first.
       store.update(postId, { ...patch, status: publishCalled ? 'PUBLISHING' : 'PENDING', nextAttemptAt: retryAt });
       log.warn({ postId, attempt, err: msg, publishCalled }, 'publish failed, will retry');
+    } else if (store.get(postId).manualAt && Date.parse(store.get(postId).scheduledAt) > Date.now() && !(publishCalled && err.kind === 'transient')) {
+      // "Publish now" failed before its time: back on the schedule as it was (Cadence hands it over at its time).
+      // Reported as FAILED instead, Cadence would post it itself right away.
+      store.update(postId, { ...patch, lastError: `Publish now failed: ${msg}`, status: 'PENDING', handedAt: '', manualAt: '', attempts: '0', nextAttemptAt: '' });
+      log.error({ postId, err: msg }, 'publish now failed, back on the schedule');
     } else if (publishCalled && err.kind === 'transient') {
       // Still unclear after every attempt: it may be on Instagram. Cadence tells the owner and doesn't re-slot it.
       store.update(postId, { ...patch, status: 'UNCONFIRMED', nextAttemptAt: '' });

@@ -134,4 +134,6 @@ Every field is quoted, so multi-line captions with commas and emoji are fine. `m
 
 Set `VIEW_USER` and `VIEW_PASS` (12+ characters) in `.env`, restart the twin, then open `https://<your twin>/` and sign in on the login screen. You stay signed in on that browser for 7 days (an httpOnly cookie) or until you press **Sign out**. Changing `VIEW_USER`, `VIEW_PASS` or `API_KEY` signs everyone out, and 8 wrong passwords from one address lock it out for 15 minutes. Without the two settings the UI is off: the login screen says so, nobody can sign in, and publishing is unaffected.
 
-The page lists the reels waiting to go out, plays each one from R2, and shows the last 7 days below. **All posts** also shows image and carousel posts. It's read-only.
+The page lists the reels waiting to go out, plays each one from R2, and shows the last 7 days below. **All posts** also shows image and carousel posts. Lists over 10 entries come in pages (10, 20 or 50 rows, or **View all**), as in Cadence. **Calendar** shows a month at a time in your own time zone; click a post to play it.
+
+**Publish now** (on a waiting post, in the list or the calendar) has the twin post it at once, before its time and without the usual 60 seconds between posts. Cadence records it as published by the twin on its next sync, so it isn't posted again at its time. If Instagram refuses it, the post stays on the schedule at its original time and the card shows why.

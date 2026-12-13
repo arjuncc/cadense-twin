@@ -39,6 +39,7 @@ export const COLUMNS = [
   'lastError',
   'syncedAt',
   'updatedAt',
+  'manualAt', // "Publish now" pressed in the web UI: posted at once, before its time
 ];
 
 const FINISHED = new Set(['PUBLISHED', 'FAILED', 'MISSED', 'CANCELLED', 'UNCONFIRMED']);

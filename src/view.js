@@ -4,7 +4,9 @@
  *   GET  /login             sign-in screen
  *   POST /login             checks the credentials, sets a signed session cookie (7 days)
  *   POST /logout            clears it
- *   GET  /view              the planned reels, played straight from R2 (?all=1: every post); read-only
+ *   GET  /view              the planned reels, played straight from R2: a list in pages of 10 (?all=1: every post)
+ *                           or a month calendar (?view=calendar)
+ *   POST /view/publish      "Publish now": the twin posts a waiting post at once (form token from the page)
  *   GET  /assets/<font>     Cadence's fonts
  *
  * The credentials come from VIEW_USER / VIEW_PASS in .env. Without them the UI answers 503 and nobody can sign in.
@@ -13,6 +15,7 @@ import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { config, viewConfigProblem } from './config.js';
+import { publishNow } from './publisher.js';
 import { publicUrl } from './r2.js';
 import { keysOf, store } from './store.js';
 
@@ -31,12 +34,16 @@ const same = (a, b) => {
 };
 const sign = (exp) => createHmac('sha256', signKey()).update(String(exp)).digest('base64url');
 
-function sessionOk(req) {
+/** The signed-in session's expiry, or null when there is no valid session. */
+function sessionExp(req) {
   const m = (req.headers.cookie ?? '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
-  if (!m) return false;
+  if (!m) return null;
   const [exp, mac] = decodeURIComponent(m[1]).split('.');
-  return Number(exp) > Date.now() && same(mac ?? '', sign(exp));
+  return Number(exp) > Date.now() && same(mac ?? '', sign(exp)) ? exp : null;
 }
+const sessionOk = (req) => sessionExp(req) !== null;
+/** Form token for actions: tied to the session, so another site can't post a form for you. */
+const csrfFor = (exp) => sign(`csrf.${exp}`);
 
 const isHttps = (req) => req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
 const cookie = (req, value, maxAgeSec) =>
@@ -163,7 +170,7 @@ function loginPage(next, error) {
       <button class="btn primary lg" type="submit">Sign in</button>
     </form>`
     }
-    <p class="faint" style="margin-top:24px;text-align:center;font-size:12px">Read-only · sessions are httpOnly cookies</p>
+    <p class="faint" style="margin-top:24px;text-align:center;font-size:12px">Sessions are httpOnly cookies</p>
   </div>
 </div>`,
     `.rise { animation: rise .5s cubic-bezier(.16,1,.3,1) both; } @keyframes rise { from { opacity:0; transform:translateY(14px); } }`,
@@ -182,7 +189,19 @@ const STATUS = {
   CANCELLED: ['Removed', 'muted'],
 };
 
-function card(r) {
+const handedNote = (r) =>
+  r.manualAt ? (r.status === 'PENDING' ? ' · publishing now…' : ' · published with Publish now') : r.handedAt ? ' · handed over by Cadence' : '';
+
+/** The "Publish now" form for a waiting post. `next` is filled in by the page script with the current address. */
+const publishForm = (r, csrf) =>
+  r.status !== 'PENDING' || r.manualAt
+    ? ''
+    : `<form method="post" action="/view/publish" class="pub" data-confirm="Publish this ${esc(r.kind.toLowerCase())} to Instagram now, before its time?">
+  <input type="hidden" name="postId" value="${esc(r.postId)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="next" value="/view">
+  <button class="btn primary sm" type="submit">Publish now</button>
+</form>`;
+
+function card(r, csrf) {
   const keys = keysOf(r);
   const [label, tone] = STATUS[r.status] ?? [r.status, 'muted'];
   const media =
@@ -194,9 +213,10 @@ function card(r) {
   <div class="media">${media}</div>
   <div class="meta">
     <div class="row"><time class="num" datetime="${esc(r.scheduledAt)}">${esc(r.scheduledAt)}</time><span class="badge t-${tone}">${label}</span></div>
-    <div class="sub faint">${esc(r.kind.toLowerCase())}${r.handedAt ? ' · handed over by Cadence' : ''}${r.permalink ? ` · <a href="${esc(r.permalink)}" target="_blank" rel="noopener">open on Instagram</a>` : ''}</div>
+    <div class="sub faint">${esc(r.kind.toLowerCase())}${handedNote(r)}${r.permalink ? ` · <a href="${esc(r.permalink)}" target="_blank" rel="noopener">open on Instagram</a>` : ''}</div>
     <div class="caption muted">${caption}</div>
     ${r.lastError ? `<div class="err">${esc(r.lastError)}</div>` : ''}
+    ${publishForm(r, csrf)}
   </div>
 </article>`;
 }
@@ -221,17 +241,273 @@ time { font-weight:600; font-size:13.5px; } .sub { font-size:12px; margin-top:2p
 .caption { margin-top:8px; font-size:13px; white-space:pre-wrap; word-break:break-word; } summary { cursor:pointer; }
 .err { margin-top:8px; color:var(--bad); font:11.5px/1.4 'JetBrains Mono Variable',ui-monospace,monospace; word-break:break-word; }
 .empty { padding:40px; text-align:center; }
+.btn.sm { height:30px; padding:0 12px; font-size:12.5px; border-radius:9px; }
+form.pub { margin:12px 0 0; } form.pub .btn { width:100%; } .btn:disabled { opacity:.6; pointer-events:none; }
+.notice { margin:16px 0 0; padding:10px 14px; border-radius:12px; font-size:13px; }
+.notice.good { background:color-mix(in oklab,var(--good) 12%,transparent); color:var(--good); }
+.notice.bad { background:color-mix(in oklab,var(--bad) 10%,transparent); color:var(--bad); }
+.switches { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; } .switches .tabs { margin-top:0; }
+section { scroll-margin-top:72px; }
+
+/* pager, as in Cadence */
+.pager { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; padding-top:14px; font-size:12px; color:var(--fg-faint); }
+.pager-ctl { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.pbtn { display:inline-flex; align-items:center; height:28px; min-width:28px; justify-content:center; padding:0 8px; border-radius:8px; border:1px solid var(--line-2);
+  font-family:inherit; font-size:12px; color:var(--fg-muted); text-decoration:none; background:transparent; cursor:pointer; transition:background .15s,color .15s; }
+.pbtn:hover { background:var(--surface-2); color:var(--fg); } .pbtn[aria-disabled] { opacity:.4; pointer-events:none; }
+.pnum { min-width:72px; text-align:center; }
+.rows { display:inline-flex; align-items:center; gap:6px; margin:0; font-size:12px; font-weight:400; color:var(--fg-faint); }
+.rows select { height:28px; border-radius:8px; border:1px solid var(--line-2); background:var(--surface-2); color:var(--fg); font-family:inherit; font-size:12px; padding:0 6px; }
+
+/* calendar */
+.cal-top { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:12px; margin:28px 0 14px; }
+.cal-title { margin:0 0 2px; font-size:22px; font-weight:600; text-transform:none; letter-spacing:-.01em; color:var(--fg); }
+.cal-nav { display:flex; gap:6px; }
+.cal-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); overflow:hidden; border-radius:16px; }
+.cal-wd { padding:10px 10px 8px; border-bottom:1px solid var(--line); background:var(--surface-2); }
+.cal-day { min-height:112px; padding:8px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); display:flex; flex-direction:column; gap:4px; min-width:0; }
+.cal-day:nth-child(7n) { border-right:0; }
+.cal-day.out { background:color-mix(in oklab,var(--surface-2) 60%,transparent); } .cal-day.out .cal-date, .cal-day.out .chip { opacity:.55; }
+.cal-date { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:var(--fg-muted); margin-bottom:2px; }
+.cal-wd-m { display:none; }
+.cal-day.today .cal-num { background:var(--accent); color:#1a1206; border-radius:999px; padding:0 7px; line-height:20px; }
+.cal-n { margin-left:auto; font-weight:500; color:var(--fg-faint); }
+.chip { display:flex; align-items:center; gap:6px; width:100%; padding:3px; border-radius:8px; border:1px solid var(--line); background:var(--surface-2); color:var(--fg);
+  font-family:inherit; font-size:11.5px; cursor:pointer; text-align:left; transition:border-color .15s,background .15s; }
+.chip:hover { border-color:var(--line-2); background:var(--elevated); }
+.chip img, .chip .ph { width:22px; height:22px; border-radius:5px; object-fit:cover; flex:none; background:#000; }
+.chip .ph { display:grid; place-items:center; font-size:9px; color:var(--fg-faint); background:var(--surface); border:1px solid var(--line); }
+.chip-t { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dot { width:7px; height:7px; border-radius:50%; flex:none; background:currentColor; padding:0; }
+.dot.t-muted { color:var(--fg-faint); border:0; }
+.dlg { padding:0; width:min(420px,calc(100vw - 32px)); max-height:calc(100vh - 32px); color:var(--fg); overflow:auto; }
+.dlg::backdrop { background:rgb(0 0 0/.55); backdrop-filter:blur(2px); }
+.dlg-x { position:absolute; top:10px; right:10px; z-index:2; background:rgb(0 0 0/.55); color:#fff; border-color:rgb(255 255 255/.2); }
+.dlg .media { max-height:70vh; }
+@media (max-width:760px) {
+  .cal-grid { grid-template-columns:1fr; }
+  .cal-wd, .cal-day.empty, .cal-day.out { display:none; }
+  .cal-day { min-height:0; border-right:0; }
+  .cal-wd-m { display:inline; }
+}
 `;
 
-function viewPage(url) {
+// ── pagination (Cadence's rule, apps/web/src/components/ui/pager.tsx) ──────
+// A list over 10 entries is paged: 10 / 20 / 50 per page (10 by default) and "View all".
+// Server-side here: ?<key>p=<page, from 1> and ?<key>n=10|20|50|all, one pair per list.
+const PAGE_SIZES = [10, 20, 50];
+const PAGE_THRESHOLD = 10;
+
+/** /view with the current query, some keys changed (null removes one). */
+function viewHref(url, set, hash = '') {
+  const q = new URLSearchParams(url.searchParams);
+  q.delete('notice');
+  for (const [k, v] of Object.entries(set)) (v == null ? q.delete(k) : q.set(k, String(v)));
+  const s = q.toString();
+  return `/view${s ? `?${s}` : ''}${hash}`;
+}
+
+function paged(items, url, key, noun) {
+  const n = url.searchParams.get(`${key}n`);
+  const all = n === 'all';
+  const size = PAGE_SIZES.includes(Number(n)) ? Number(n) : PAGE_SIZES[0];
+  const total = items.length;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(Math.max(1, Number.parseInt(url.searchParams.get(`${key}p`) ?? '', 10) || 1), pages);
+  const on = !all && total > PAGE_THRESHOLD;
+  const shown = on ? items.slice((page - 1) * size, page * size) : items;
+  if (total <= PAGE_THRESHOLD) return { items: shown, pager: '' };
+
+  const hash = `#sec-${key}`;
+  const from = on ? (page - 1) * size + 1 : 1;
+  const to = on ? Math.min(total, page * size) : total;
+  const step = (p, label, aria) =>
+    p < 1 || p > pages
+      ? `<span class="pbtn" aria-disabled="true" aria-label="${aria}">${label}</span>`
+      : `<a class="pbtn" href="${esc(viewHref(url, { [`${key}p`]: p }, hash))}" aria-label="${aria}">${label}</a>`;
+  const keep = [...url.searchParams].filter(([k]) => k !== `${key}n` && k !== `${key}p` && k !== 'notice');
+  const options = [...PAGE_SIZES.map((s) => `<option value="${s}"${!all && s === size ? ' selected' : ''}>${s}</option>`), all ? '<option value="all" selected>All</option>' : ''].join('');
+  const pager = `<nav class="pager" aria-label="Pages">
+  <span class="num">${from}–${to} of ${total} ${noun}</span>
+  <div class="pager-ctl">
+    ${on ? `${step(page - 1, '‹', 'Previous page')}<span class="num pnum">Page ${page} of ${pages}</span>${step(page + 1, '›', 'Next page')}` : ''}
+    <form method="get" action="/view${hash}" class="inline">
+      ${keep.map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('')}
+      <label class="rows">Rows <select name="${key}n" onchange="this.form.submit()" aria-label="Rows per page">${options}</select></label>
+      <noscript><button class="pbtn" type="submit">Go</button></noscript>
+    </form>
+    <a class="pbtn" href="${esc(viewHref(url, { [`${key}n`]: all ? null : 'all', [`${key}p`]: null }, hash))}">${all ? 'Show pages' : 'View all'}</a>
+  </div>
+</nav>`;
+  return { items: shown, pager };
+}
+
+// ── calendar (drawn in the browser, so days follow the viewer's time zone) ─
+function calendarData(rows) {
+  return rows
+    .filter((r) => r.status !== 'CANCELLED')
+    .map((r) => {
+      const keys = keysOf(r);
+      const [label, tone] = STATUS[r.status] ?? [r.status, 'muted'];
+      const thumb = r.kind === 'REEL' ? (r.coverKey ? publicUrl(r.coverKey) : '') : keys[0] ? publicUrl(keys[0]) : '';
+      return {
+        id: r.postId,
+        canPublish: r.status === 'PENDING' && !r.manualAt,
+        note: handedNote(r),
+        kind: r.kind,
+        at: r.scheduledAt,
+        label,
+        tone,
+        thumb,
+        media: keys[0] ? publicUrl(keys[0]) : '',
+        count: keys.length,
+        caption: r.caption.slice(0, 600),
+        permalink: r.permalink || '',
+        handed: !!r.handedAt,
+        error: r.lastError || '',
+      };
+    });
+}
+
+/** JSON inside <script>: nothing in it can close the tag. */
+const scriptJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
+
+const CALENDAR_JS = `
+(() => {
+  const data = JSON.parse(document.getElementById('cal-data').textContent);
+  const posts = data.posts.map((p) => ({ ...p, t: new Date(p.at) }));
+  const root = document.getElementById('cal');
+  const dayKey = (d) => d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  const byDay = new Map();
+  for (const p of posts.sort((a, b) => a.t - b.t)) {
+    const k = dayKey(p.t);
+    if (!byDay.has(k)) byDay.set(k, []);
+    byDay.get(k).push(p);
+  }
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const time = (d) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+  // Month to open: ?month=YYYY-MM in the hash, else the month of the next planned post, else this month.
+  const m = /^#(\\d{4})-(\\d{2})$/.exec(location.hash);
+  const next = posts.find((p) => p.t >= Date.now() && (p.label === 'Scheduled' || p.label === 'Publishing'));
+  let cur = m ? new Date(+m[1], +m[2] - 1, 1) : new Date((next ? next.t : new Date()).getFullYear(), (next ? next.t : new Date()).getMonth(), 1);
+
+  const dlg = document.getElementById('post-dlg');
+  function open(p) {
+    const body = dlg.querySelector('.dlg-body');
+    body.replaceChildren();
+    const media = el('div', 'media');
+    if (p.media) {
+      if (p.kind === 'REEL') {
+        const v = el('video'); v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.src = p.media; if (p.thumb) v.poster = p.thumb;
+        media.append(v);
+      } else {
+        const i = el('img'); i.src = p.media; i.alt = ''; media.append(i);
+        if (p.count > 1) media.append(el('span', 'count num', '1 / ' + p.count));
+      }
+    }
+    const meta = el('div', 'meta');
+    const row = el('div', 'row');
+    row.append(el('time', 'num', p.t.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })), el('span', 'badge t-' + p.tone, p.label));
+    meta.append(row, el('div', 'sub faint', p.kind.toLowerCase() + p.note));
+    if (p.permalink) { const a = el('a', '', 'open on Instagram'); a.href = p.permalink; a.target = '_blank'; a.rel = 'noopener'; meta.querySelector('.sub').append(' · ', a); }
+    meta.append(el('div', 'caption muted', p.caption));
+    if (p.error) meta.append(el('div', 'err', p.error));
+    if (p.canPublish) {
+      const f = el('form', 'pub'); f.method = 'post'; f.action = '/view/publish';
+      f.dataset.confirm = 'Publish this ' + p.kind.toLowerCase() + ' to Instagram now, before its time?';
+      for (const [n, v] of [['postId', p.id], ['csrf', data.csrf], ['next', '/view']]) { const i = el('input'); i.type = 'hidden'; i.name = n; i.value = v; f.append(i); }
+      const b = el('button', 'btn primary sm', 'Publish now'); b.type = 'submit'; f.append(b);
+      meta.append(f);
+    }
+    body.append(media, meta);
+    dlg.showModal();
+  }
+  dlg.addEventListener('click', (e) => { if (e.target === dlg || e.target.closest('[data-close]')) { dlg.querySelector('video')?.pause(); dlg.close(); } });
+  dlg.addEventListener('close', () => dlg.querySelector('video')?.pause());
+
+  function render() {
+    root.replaceChildren();
+    const y = cur.getFullYear(), mo = cur.getMonth();
+    history.replaceState(null, '', location.pathname + location.search + '#' + y + '-' + String(mo + 1).padStart(2, '0'));
+
+    const head = el('div', 'cal-top');
+    const title = el('h2', 'display cal-title', cur.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }));
+    const inMonth = posts.filter((p) => p.t.getFullYear() === y && p.t.getMonth() === mo);
+    const planned = inMonth.filter((p) => p.label === 'Scheduled' || p.label === 'Publishing').length;
+    const sum = el('span', 'muted num', inMonth.length + ' this month · ' + planned + ' planned');
+    const nav = el('div', 'cal-nav');
+    const mk = (label, aria, fn) => { const b = el('button', 'btn', label); b.type = 'button'; b.setAttribute('aria-label', aria); b.onclick = fn; return b; };
+    nav.append(
+      mk('‹', 'Previous month', () => { cur = new Date(y, mo - 1, 1); render(); }),
+      mk('Today', 'This month', () => { const n = new Date(); cur = new Date(n.getFullYear(), n.getMonth(), 1); render(); }),
+      mk('›', 'Next month', () => { cur = new Date(y, mo + 1, 1); render(); }),
+    );
+    const left = el('div'); left.append(title, sum);
+    head.append(left, nav);
+    root.append(head);
+
+    const grid = el('div', 'cal-grid card');
+    const monday = new Date(2024, 0, 1); // a Monday
+    for (let i = 0; i < 7; i++) grid.append(el('div', 'cal-wd eyebrow', new Date(monday.getFullYear(), 0, 1 + i).toLocaleDateString(undefined, { weekday: 'short' })));
+    const first = new Date(y, mo, 1);
+    const start = new Date(y, mo, 1 - ((first.getDay() + 6) % 7));
+    const today = dayKey(new Date());
+    const weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(y, mo + 1, 0).getDate()) / 7);
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const items = byDay.get(dayKey(d)) || [];
+      const cell = el('div', 'cal-day' + (d.getMonth() !== mo ? ' out' : '') + (dayKey(d) === today ? ' today' : '') + (items.length ? '' : ' empty'));
+      const label = el('div', 'cal-date');
+      label.append(el('span', 'cal-wd-m', d.toLocaleDateString(undefined, { weekday: 'short' }) + ' '), el('span', 'num cal-num', String(d.getDate())));
+      if (items.length) label.append(el('span', 'cal-n num', String(items.length)));
+      cell.append(label);
+      for (const p of items) {
+        const b = el('button', 'chip');
+        b.type = 'button';
+        b.title = p.label + ' · ' + p.caption.slice(0, 120);
+        if (p.thumb) { const i = el('img'); i.src = p.thumb; i.alt = ''; i.loading = 'lazy'; b.append(i); } else b.append(el('span', 'ph', p.kind === 'REEL' ? '▶' : '▢'));
+        b.append(el('span', 'num chip-t', time(p.t)), el('span', 'dot t-' + p.tone));
+        b.onclick = () => open(p);
+        cell.append(b);
+      }
+      grid.append(cell);
+    }
+    root.append(grid);
+  }
+  render();
+})();
+`;
+
+/** Messages after Publish now (?notice=…): [tone, text]. Codes only, so nothing from the address is shown. */
+const NOTICES = {
+  'pub-ok': ['good', 'Publishing now. It goes out within a few seconds; Cadence records it on its next sync.'],
+  'pub-not-waiting': ['bad', 'Not published: that post isn’t waiting any more (already publishing, published or removed).'],
+  'pub-no-token': ['bad', 'Not published: no Instagram token yet. Cadence sends it with its next sync.'],
+  'pub-missing': ['bad', 'Not published: that post isn’t in the schedule.'],
+};
+
+function viewPage(url, csrf) {
   const all = url.searchParams.get('all') === '1';
+  const calendar = url.searchParams.get('view') === 'calendar';
   const rows = store.all().filter((r) => all || r.kind === 'REEL');
   const byTime = (a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt);
-  const planned = rows.filter((r) => PLANNED.has(r.status)).sort(byTime);
+  const plannedAll = rows.filter((r) => PLANNED.has(r.status)).sort(byTime);
   const weekAgo = Date.now() - 7 * 86_400_000;
-  const recent = rows.filter((r) => !PLANNED.has(r.status) && r.status !== 'CANCELLED' && Date.parse(r.scheduledAt) >= weekAgo).sort(byTime).reverse();
+  const recentAll = rows.filter((r) => !PLANNED.has(r.status) && r.status !== 'CANCELLED' && Date.parse(r.scheduledAt) >= weekAgo).sort(byTime).reverse();
   const what = all ? 'posts' : 'reels';
   const lastSync = store.all().map((r) => r.syncedAt).filter(Boolean).sort().at(-1);
+  const { items: planned, pager: plannedPager } = paged(plannedAll, url, 'up', what);
+  const { items: recent, pager: recentPager } = paged(recentAll, url, 'past', what);
+  // Tabs start again on page 1 and keep the other switch.
+  const tab = (set) => esc(`/view?${new URLSearchParams(Object.entries({ all: all ? '1' : null, view: calendar ? 'calendar' : null, ...set }).filter(([, v]) => v != null))}`.replace(/\?$/, ''));
+  const listBody = `<section id="sec-up"><h2 class="eyebrow">Coming up</h2>
+  ${planned.length ? `<div class="grid">${planned.map((r) => card(r, csrf)).join('')}</div>${plannedPager}` : `<div class="card empty muted">No ${what} planned. They appear here once Cadence syncs.</div>`}</section>
+  ${recent.length ? `<section id="sec-past"><h2 class="eyebrow">Last 7 days</h2><div class="grid">${recent.map((r) => card(r, csrf)).join('')}</div>${recentPager}</section>` : ''}`;
+  const calendarBody = `<div id="cal" class="cal"><noscript><p class="muted">The calendar needs JavaScript. <a href="${tab({ view: null })}">Show the list</a>.</p></noscript></div>
+  <script type="application/json" id="cal-data">${scriptJson({ csrf, posts: calendarData(rows) })}</script>
+  <dialog id="post-dlg" class="card dlg" aria-label="Post"><button class="btn dlg-x" type="button" data-close aria-label="Close">✕</button><div class="dlg-body post"></div></dialog>
+  <script>${CALENDAR_JS}</script>`;
 
   return page(
     `Planned ${what} · Cadence twin`,
@@ -246,12 +522,29 @@ function viewPage(url) {
 <main>
   <div class="eyebrow">Online publisher</div>
   <h1 class="display">Planned ${what}</h1>
-  <p class="muted" style="margin:0">${planned.length} waiting · last sync from Cadence ${lastSync ? `<time datetime="${esc(lastSync)}">${esc(lastSync)}</time>` : 'never'}</p>
-  <nav class="tabs"><a href="/view"${all ? '' : ' class="on"'}>Reels</a><a href="/view?all=1"${all ? ' class="on"' : ''}>All posts</a></nav>
-  <h2 class="eyebrow">Coming up</h2>
-  ${planned.length ? `<div class="grid">${planned.map(card).join('')}</div>` : `<div class="card empty muted">No ${what} planned. They appear here once Cadence syncs.</div>`}
-  ${recent.length ? `<h2 class="eyebrow">Last 7 days</h2><div class="grid">${recent.map(card).join('')}</div>` : ''}
-</main>`,
+  <p class="muted" style="margin:0">${plannedAll.length} waiting · last sync from Cadence ${lastSync ? `<time datetime="${esc(lastSync)}">${esc(lastSync)}</time>` : 'never'}</p>
+  <div class="switches">
+    <nav class="tabs" aria-label="What"><a href="${tab({ all: null })}"${all ? '' : ' class="on" aria-current="page"'}>Reels</a><a href="${tab({ all: '1' })}"${all ? ' class="on" aria-current="page"' : ''}>All posts</a></nav>
+    <nav class="tabs" aria-label="View"><a href="${tab({ view: null })}"${calendar ? '' : ' class="on" aria-current="page"'}>List</a><a href="${tab({ view: 'calendar' })}"${calendar ? ' class="on" aria-current="page"' : ''}>Calendar</a></nav>
+  </div>
+  ${NOTICES[url.searchParams.get('notice')] ? `<p role="status" class="notice ${NOTICES[url.searchParams.get('notice')][0]}">${NOTICES[url.searchParams.get('notice')][1]}</p>` : ''}
+  ${calendar ? calendarBody : listBody}
+</main>
+<script>
+  // Publish now: ask first, then come back to this same page (list page, calendar month).
+  document.addEventListener('submit', (e) => {
+    const f = e.target;
+    if (!f.matches('form.pub')) return;
+    if (!confirm(f.dataset.confirm)) return e.preventDefault();
+    f.elements.next.value = location.pathname + location.search.replace(/([?&])notice=[^&]*&?/, '$1').replace(/[?&]$/, '') + location.hash;
+    f.querySelector('button').textContent = 'Publishing…';
+    setTimeout(() => (f.querySelector('button').disabled = true));
+  });
+  if (location.search.includes('notice=')) {
+    const q = new URLSearchParams(location.search); q.delete('notice');
+    history.replaceState(null, '', location.pathname + (q.size ? '?' + q : '') + location.hash);
+  }
+</script>`,
     VIEW_CSS,
   );
 }
@@ -287,7 +580,7 @@ export async function handleView(req, res, url) {
     res.end(f);
     return true;
   }
-  const uiRoute = p === '/login' || p === '/logout' || p === '/view' || p === '/';
+  const uiRoute = p === '/login' || p === '/logout' || p === '/view' || p === '/' || p === '/view/publish';
   if (VIEW_OFF && uiRoute && (req.method === 'GET' || req.method === 'POST')) {
     if (req.method === 'POST') req.resume();
     return html(res, 503, loginPage('/view')), true;
@@ -316,7 +609,16 @@ export async function handleView(req, res, url) {
   if (req.method === 'GET' && (p === '/view' || p === '/')) {
     if (!sessionOk(req)) return redirect(res, `/login?next=${encodeURIComponent(p === '/' ? '/view' : p + url.search)}`), true;
     if (p === '/') return redirect(res, '/view'), true;
-    return html(res, 200, viewPage(url)), true;
+    return html(res, 200, viewPage(url, csrfFor(sessionExp(req)))), true;
+  }
+  if (req.method === 'POST' && p === '/view/publish') {
+    const exp = sessionExp(req);
+    if (!exp) return req.resume(), redirect(res, '/login?next=%2Fview'), true;
+    const form = await readForm(req);
+    if (!same(form.get('csrf') ?? '', csrfFor(exp))) return html(res, 403, 'Forbidden: reload the page and try again.'), true;
+    const back = new URL(safeNext(form.get('next')), 'http://twin.local');
+    back.searchParams.set('notice', `pub-${publishNow(String(form.get('postId') ?? ''))}`);
+    return redirect(res, back.pathname + back.search + back.hash), true;
   }
   return false;
 }

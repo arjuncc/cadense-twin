@@ -7,7 +7,7 @@
  *   POST /handoff         "post this one now" at its time              (Authorization: Bearer API_KEY)
  *   PUT  /media?key=…     upload one file Cadence has but R2 doesn't    (Authorization: Bearer API_KEY)
  *   GET  /schedule        the schedule as stored                        (Authorization: Bearer API_KEY)
- *   GET  /login, /view    web UI: sign in, then the planned reels from R2 (see view.js)
+ *   GET  /login, /view    web UI: sign in, the planned reels from R2 as a list or calendar, Publish now (see view.js)
  */
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';

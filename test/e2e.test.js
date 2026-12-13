@@ -22,6 +22,7 @@ const containers = new Map(); // id → { caption, published }
 const media = []; // { id, caption, timestamp }
 let ambiguousOnce = new Set(); // captions whose publish succeeds but answers 500
 const neverAnswers = new Set(); // captions whose publish always answers 500 without posting
+const rejected = new Set(); // captions Instagram refuses outright (400, not retried)
 const tokensSeen = new Set();
 let n = 0;
 
@@ -38,6 +39,7 @@ const fake = createServer(async (req, res) => {
   const form = new URLSearchParams(body);
   tokensSeen.add(req.headers.authorization);
   if (req.method === 'POST' && p === `${IGU}/media`) {
+    if (rejected.has(form.get('caption'))) return json(400, { error: { code: 100, message: 'Invalid parameter' } });
     const id = `c${++n}`;
     containers.set(id, { caption: form.get('caption') ?? '', url: form.get('image_url') ?? form.get('video_url'), published: false });
     return json(200, { id });
@@ -257,6 +259,70 @@ test('the reels page: login screen, session cookie, planned reels from R2', asyn
 
   const bye = await fetch(base + '/logout', { method: 'POST', redirect: 'manual', headers: { Cookie: session } });
   assert.match(bye.headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('the reels page: pages of 10, calendar, Publish now', async () => {
+  const base = `http://127.0.0.1:${port}`;
+  const signIn = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: VIEW_USER, password: VIEW_PASS }) });
+  const session = signIn.headers.get('set-cookie').split(';')[0];
+  const page = async (q) => (await fetch(`${base}/view${q}`, { headers: { Cookie: session } })).text();
+  const cards = (html) => (html.match(/<article class="card post">/g) ?? []).length;
+  const publish = (postId, csrf, next = '/view') =>
+    fetch(base + '/view/publish', { method: 'POST', redirect: 'manual', headers: { Cookie: session, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ postId, csrf, next }) });
+
+  objects.set('vid/n.mp4', 1);
+  const reels = Array.from({ length: 23 }, (_, i) => row(`P${i}`, 120 + i * 10, { kind: 'REEL', mediaKeys: ['vid/n.mp4'], caption: `Paged reel number ${i} </script><b>x</b>` }));
+  const now = row('NOW', 600, { kind: 'REEL', mediaKeys: ['vid/n.mp4'], caption: 'Publish me now please, thanks' });
+  const bad = row('BAD', 610, { kind: 'REEL', mediaKeys: ['vid/n.mp4'], caption: 'Instagram refuses this one outright' });
+  rejected.add(bad.caption);
+  const snapshot = [...reels, now, bad];
+  await sync(snapshot);
+
+  // pages of 10, 10 / 20 / 50 and View all, like Cadence
+  let html = await page('');
+  assert.equal(cards(html), 10);
+  assert.match(html, /1–10 of 25 reels/);
+  assert.match(html, /Page 1 of 3/);
+  assert.match(html, /<select name="upn"/);
+  assert.equal(cards(await page('?upp=3')), 5);
+  assert.equal(cards(await page('?upp=99')), 5); // past the end: the last page
+  assert.equal(cards(await page('?upn=20&upp=2')), 5);
+  const everything = await page('?upn=all');
+  assert.equal(cards(everything), 25);
+  assert.match(everything, /Show pages/);
+
+  // calendar: the posts as data for the browser; nothing in a caption can end the script tag
+  const cal = await page('?view=calendar');
+  const json = cal.match(/<script type="application\/json" id="cal-data">([\s\S]*?)<\/script>/)[1];
+  assert.doesNotMatch(json, /<\/script/i);
+  const data = JSON.parse(json);
+  for (const id of ['P0', 'P22', 'NOW']) assert.ok(data.posts.some((p) => p.id === id && p.canPublish));
+  assert.equal(data.posts.find((p) => p.id === 'P0').thumb, '');
+  assert.ok(data.csrf);
+
+  // Publish now: needs the page's form token
+  const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+  assert.equal((await publish('NOW', 'forged')).status, 403);
+  const res = await publish('NOW', csrf, '/view?view=calendar#2026-12');
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('location'), '/view?view=calendar&notice=pub-ok#2026-12');
+  const done = await statusIs('NOW', 'PUBLISHED');
+  assert.equal(done.scheduledAt, now.scheduledAt); // its time is unchanged; Cadence records it from the results
+  assert.ok(done.manualAt);
+  const after = await sync(snapshot); // Cadence still has it scheduled: not reopened, reported as published
+  assert.equal(after.body.results.find((r) => r.postId === 'NOW').status, 'PUBLISHED');
+  assert.equal((await rowOf('NOW')).status, 'PUBLISHED');
+  assert.match((await publish('NOW', csrf)).headers.get('location'), /notice=pub-not-waiting/);
+  assert.match((await publish('NOPE', csrf)).headers.get('location'), /notice=pub-missing/);
+  assert.match(await page('?notice=pub-ok'), /Publishing now\. It goes out/);
+
+  // Publish now refused by Instagram before its time: back on the schedule, not reported as failed
+  await publish('BAD', csrf);
+  const back = await until(async () => { const r = await rowOf('BAD'); return r.lastError.startsWith('Publish now failed') && r; });
+  assert.equal(back.status, 'PENDING');
+  assert.equal(back.handedAt, '');
+  assert.equal(back.manualAt, '');
+  assert.ok(!(await sync(snapshot)).body.results.some((r) => r.postId === 'BAD'));
 });
 
 test('without VIEW_USER / VIEW_PASS the UI is off and publishing still runs', async () => {

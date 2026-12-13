@@ -78,7 +78,8 @@ export async function sync(body) {
       // A container already made from the old media or caption must not be reused.
       const mediaChanged = row.mediaKeys !== fields.mediaKeys || row.coverKey !== fields.coverKey || row.caption !== fields.caption || row.kind !== fields.kind;
       // A new time means a new handoff (Cadence hands it over again at that time).
-      const moved = row.scheduledAt !== fields.scheduledAt ? { handedAt: '' } : {};
+      // (A "Publish now" not started yet is dropped too: the owner moved it in Cadence since.)
+      const moved = row.scheduledAt !== fields.scheduledAt ? { handedAt: '', manualAt: '' } : {};
       Object.assign(row, fields, moved, mediaChanged ? { containerId: '', containerAt: '' } : {});
       updated++;
     } else if (REOPEN.has(row.status) && row.scheduledAt !== fields.scheduledAt) {
