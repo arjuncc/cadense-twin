@@ -30,7 +30,8 @@ export const sinceLastContactMs = () => Date.now() - lastContactAt;
 
 export class BadRequest extends Error {}
 
-function checkAccount(body) {
+/** Every call from Cadence names its Instagram account; this app serves one (409 for any other). */
+export function checkAccount(body) {
   if (body?.igUserId !== config.ig.userId) {
     const e = new BadRequest(`This twin publishes for Instagram user ${config.ig.userId}, not ${body?.igUserId}`);
     e.status = 409;

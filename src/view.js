@@ -7,6 +7,7 @@
  *   GET  /view              the planned reels, played straight from R2: a list in pages of 10 (?all=1: every post)
  *                           or a month calendar (?view=calendar)
  *   POST /view/publish      "Publish now": the twin posts a waiting post at once (form token from the page)
+ *   GET  /view/songs        the trending songs Cadence pushed (songs.js), each with its sample Reel
  *   GET  /assets/<font>     Cadence's fonts
  *
  * The credentials come from VIEW_USER / VIEW_PASS in .env. Without them the UI answers 503 and nobody can sign in.
@@ -17,6 +18,7 @@ import { createRequire } from 'node:module';
 import { config, viewConfigProblem } from './config.js';
 import { publishNow } from './publisher.js';
 import { publicUrl } from './r2.js';
+import { songs as songList } from './songs.js';
 import { keysOf, store } from './store.js';
 
 const VIEW_USER = config.view.user;
@@ -226,6 +228,8 @@ header.top { position:sticky; top:0; z-index:10; border-bottom:1px solid var(--l
 .bar { max-width:1200px; margin:auto; padding:12px 24px; display:flex; align-items:center; gap:12px; }
 .brand { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600; text-decoration:none; }
 .spacer { flex:1; } form.inline { margin:0; }
+.tabs.nav { margin:0 0 0 8px; }
+@media (max-width:560px) { .brand-t { display:none; } .tabs.nav { margin-left:0; } }
 main { max-width:1200px; margin:auto; padding:28px 24px 48px; }
 h1 { margin:6px 0 4px; font-size:30px; font-weight:600; line-height:1.1; }
 .tabs { display:inline-flex; gap:4px; padding:4px; border-radius:12px; background:var(--surface-2); border:1px solid var(--line); margin-top:18px; }
@@ -298,13 +302,13 @@ section { scroll-margin-top:72px; }
 const PAGE_SIZES = [10, 20, 50];
 const PAGE_THRESHOLD = 10;
 
-/** /view with the current query, some keys changed (null removes one). */
+/** This page (/view or /view/songs) with the current query, some keys changed (null removes one). */
 function viewHref(url, set, hash = '') {
   const q = new URLSearchParams(url.searchParams);
   q.delete('notice');
   for (const [k, v] of Object.entries(set)) (v == null ? q.delete(k) : q.set(k, String(v)));
   const s = q.toString();
-  return `/view${s ? `?${s}` : ''}${hash}`;
+  return `${url.pathname}${s ? `?${s}` : ''}${hash}`;
 }
 
 function paged(items, url, key, noun) {
@@ -331,7 +335,7 @@ function paged(items, url, key, noun) {
   <span class="num">${from}–${to} of ${total} ${noun}</span>
   <div class="pager-ctl">
     ${on ? `${step(page - 1, '‹', 'Previous page')}<span class="num pnum">Page ${page} of ${pages}</span>${step(page + 1, '›', 'Next page')}` : ''}
-    <form method="get" action="/view${hash}" class="inline">
+    <form method="get" action="${esc(url.pathname)}${hash}" class="inline">
       ${keep.map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('')}
       <label class="rows">Rows <select name="${key}n" onchange="this.form.submit()" aria-label="Rows per page">${options}</select></label>
       <noscript><button class="pbtn" type="submit">Go</button></noscript>
@@ -487,6 +491,19 @@ const NOTICES = {
   'pub-missing': ['bad', 'Not published: that post isn’t in the schedule.'],
 };
 
+/** The bar on every signed-in page: brand, Posts / Songs, theme, sign out. */
+const header = (on) => `<header class="top glass" style="border-width:0 0 1px">
+  <div class="bar">
+    <a class="brand display" href="/view">${LOGO}<span class="brand-t">Cadence twin</span></a>
+    <nav class="tabs nav" aria-label="Pages">
+      <a href="/view"${on === 'posts' ? ' class="on" aria-current="page"' : ''}>Posts</a><a href="/view/songs"${on === 'songs' ? ' class="on" aria-current="page"' : ''}>Songs</a>
+    </nav>
+    <span class="spacer"></span>
+    <button class="btn" id="theme" type="button" aria-label="Switch light or dark">◐</button>
+    <form class="inline" method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>
+  </div>
+</header>`;
+
 function viewPage(url, csrf) {
   const all = url.searchParams.get('all') === '1';
   const calendar = url.searchParams.get('view') === 'calendar';
@@ -511,14 +528,7 @@ function viewPage(url, csrf) {
 
   return page(
     `Planned ${what} · Cadence twin`,
-    `<header class="top glass" style="border-width:0 0 1px">
-  <div class="bar">
-    <a class="brand display" href="/view">${LOGO}Cadence twin</a>
-    <span class="spacer"></span>
-    <button class="btn" id="theme" type="button" aria-label="Switch light or dark">◐</button>
-    <form class="inline" method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>
-  </div>
-</header>
+    `${header('posts')}
 <main>
   <div class="eyebrow">Online publisher</div>
   <h1 class="display">Planned ${what}</h1>
@@ -546,6 +556,68 @@ function viewPage(url, csrf) {
   }
 </script>`,
     VIEW_CSS,
+  );
+}
+
+// ── trending songs (pushed by Cadence, songs.js) ───────────────────────────
+const NOTE_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
+const igSearch = (title) => `https://www.instagram.com/explore/search/keyword/?q=${encodeURIComponent(title)}`;
+
+function songRow(s) {
+  const badges = [
+    s.kind === 'bgm' ? '<span class="badge t-data">BGM</span>' : '',
+    s.mood ? `<span class="badge t-muted">${esc(s.mood)}</span>` : '',
+    s.by === 'owner' ? '<span class="badge t-accent">you marked</span>' : '',
+  ].join('');
+  const seen = s.seenAt ? ` · seen trending <time datetime="${esc(s.seenAt)}">${esc(s.seenAt)}</time>` : '';
+  return `<li class="song">
+  <div class="song-ic">${NOTE_ICON}</div>
+  <div class="song-body">
+    <div class="song-head"><span class="song-t">${esc(s.title)}</span>${badges}</div>
+    <div class="sub faint">${s.film ? esc(s.film) : 'Film not known'}${seen}</div>
+    <div class="song-acts">
+      ${s.sampleReel ? `<a class="btn primary sm" href="${esc(s.sampleReel)}" target="_blank" rel="noopener">Sample Reel ↗</a>` : ''}
+      <a class="btn sm" href="${esc(igSearch(s.title))}" target="_blank" rel="noopener">Find on Instagram ↗</a>
+      ${s.sourceUrl ? `<a class="btn sm" href="${esc(s.sourceUrl)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ''}
+    </div>
+  </div>
+</li>`;
+}
+
+const SONGS_CSS = `
+.songs { list-style:none; margin:0; padding:4px 20px; }
+.song { display:flex; gap:12px; padding:14px 0; border-bottom:1px solid var(--line); } .song:last-child { border-bottom:0; }
+.song-ic { flex:none; width:32px; height:32px; margin-top:2px; display:grid; place-items:center; border-radius:9px; background:var(--accent-soft); color:var(--accent); }
+.song-body { min-width:0; flex:1; }
+.song-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; } .song-t { font-weight:600; font-size:14.5px; word-break:break-word; }
+.song .sub time { font-weight:400; font-size:12px; }
+.song-acts { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.research { margin:16px 0 0; padding:10px 14px; border-radius:12px; font-size:13px; background:var(--surface-2); border:1px solid var(--line); }
+.list-card .pager { padding:12px 20px 14px; border-top:1px solid var(--line); }
+`;
+
+function songsPage(url) {
+  const { songs: all, research, receivedAt } = songList();
+  const withSample = all.filter((s) => s.sampleReel).length;
+  const { items, pager } = paged(all, url, 'song', 'songs');
+  return page(
+    'Trending songs · Cadence twin',
+    `${header('songs')}
+<main>
+  <div class="eyebrow">From Cadence · R&amp;D</div>
+  <h1 class="display">Trending songs</h1>
+  <p class="muted" style="margin:0;max-width:720px">Malayalam songs and BGMs popular on Instagram Reels now, each with a sample Reel. For a post sent to the phone: add the song from Instagram’s music library.</p>
+  <p class="faint" style="margin:8px 0 0;font-size:13px">${all.length} song${all.length === 1 ? '' : 's'} · ${withSample} with a sample Reel · received from Cadence ${receivedAt ? `<time datetime="${esc(receivedAt)}">${esc(receivedAt)}</time>` : 'never'}</p>
+  ${research ? `<p class="research muted">Claude’s last search, <time datetime="${esc(research.at)}">${esc(research.at)}</time>${research.summary ? `: ${esc(research.summary)}` : ''}</p>` : ''}
+  <section id="sec-song" style="margin-top:24px">
+    ${
+      all.length
+        ? `<div class="card list-card"><ul class="songs">${items.map(songRow).join('')}</ul>${pager}</div>`
+        : `<div class="card empty muted">No songs yet. They appear here once Cadence sends its Trending songs list (R&amp;D → Trending songs).</div>`
+    }
+  </section>
+</main>`,
+    VIEW_CSS + SONGS_CSS,
   );
 }
 
@@ -580,7 +652,7 @@ export async function handleView(req, res, url) {
     res.end(f);
     return true;
   }
-  const uiRoute = p === '/login' || p === '/logout' || p === '/view' || p === '/' || p === '/view/publish';
+  const uiRoute = p === '/login' || p === '/logout' || p === '/view' || p === '/' || p === '/view/publish' || p === '/view/songs';
   if (VIEW_OFF && uiRoute && (req.method === 'GET' || req.method === 'POST')) {
     if (req.method === 'POST') req.resume();
     return html(res, 503, loginPage('/view')), true;
@@ -610,6 +682,10 @@ export async function handleView(req, res, url) {
     if (!sessionOk(req)) return redirect(res, `/login?next=${encodeURIComponent(p === '/' ? '/view' : p + url.search)}`), true;
     if (p === '/') return redirect(res, '/view'), true;
     return html(res, 200, viewPage(url, csrfFor(sessionExp(req)))), true;
+  }
+  if (req.method === 'GET' && p === '/view/songs') {
+    if (!sessionOk(req)) return redirect(res, `/login?next=${encodeURIComponent(p + url.search)}`), true;
+    return html(res, 200, songsPage(url)), true;
   }
   if (req.method === 'POST' && p === '/view/publish') {
     const exp = sessionExp(req);

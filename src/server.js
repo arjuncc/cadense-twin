@@ -7,7 +7,9 @@
  *   POST /handoff         "post this one now" at its time              (Authorization: Bearer API_KEY)
  *   PUT  /media?key=…     upload one file Cadence has but R2 doesn't    (Authorization: Bearer API_KEY)
  *   GET  /schedule        the schedule as stored                        (Authorization: Bearer API_KEY)
- *   GET  /login, /view    web UI: sign in, the planned reels from R2 as a list or calendar, Publish now (see view.js)
+ *   PUT  /songs           Cadence's trending-songs list, replaced whole (Authorization: Bearer API_KEY, see songs.js)
+ *   GET  /login, /view    web UI: sign in, the planned reels from R2 as a list or calendar, Publish now, and the
+ *                         trending songs (/view/songs) (see view.js)
  */
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -17,7 +19,8 @@ import { log } from './log.js';
 import { tick } from './publisher.js';
 import { put } from './r2.js';
 import { store } from './store.js';
-import { BadRequest, handoff, isWantedKey, sync } from './sync.js';
+import { loadSongs, setSongs, songs } from './songs.js';
+import { BadRequest, checkAccount, handoff, isWantedKey, sync } from './sync.js';
 import { hasToken, loadToken, tokenInfo } from './token.js';
 import { handleView } from './view.js';
 
@@ -30,6 +33,7 @@ if (missing.length) {
 const viewOff = viewConfigProblem();
 if (viewOff) log.warn({ reason: viewOff }, 'web UI is off (sign-in not set up); publishing is unaffected');
 store.load();
+loadSongs();
 loadToken();
 
 const MAX_JSON = 5 * 1024 * 1024;
@@ -70,7 +74,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/health') {
       const rows = store.all();
       const pending = rows.filter((r) => r.status === 'PENDING').sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
-      return send(res, 200, { ok: true, hasToken: hasToken(), pending: pending.length, nextAt: pending[0]?.scheduledAt ?? null, lastSyncAt: rows.map((r) => r.syncedAt).sort().at(-1) ?? null });
+      return send(res, 200, { ok: true, hasToken: hasToken(), pending: pending.length, nextAt: pending[0]?.scheduledAt ?? null, lastSyncAt: rows.map((r) => r.syncedAt).sort().at(-1) ?? null, songs: songs().songs.length });
     }
     if (await handleView(req, res, url)) return; // the web UI: /login, /logout, /view, /assets
     if (!authorized(req)) return send(res, 401, { error: 'unauthorized' });
@@ -97,6 +101,14 @@ const server = createServer(async (req, res) => {
       await put(key, body, type);
       log.info({ key, bytes: body.length }, 'media stored in R2');
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'PUT' && url.pathname === '/songs') {
+      // Not counted as contact for "laptop off": only the schedule sync and the handoff are.
+      const body = JSON.parse((await readBody(req, MAX_JSON)).toString('utf8') || '{}');
+      checkAccount(body);
+      const out = setSongs(body);
+      log.info({ songs: out.songs }, 'songs received');
+      return send(res, 200, out);
     }
     if (req.method === 'GET' && url.pathname === '/schedule') return send(res, 200, { token: tokenInfo(), rows: store.all() });
     return send(res, 404, { error: 'not found' });

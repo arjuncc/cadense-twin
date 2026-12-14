@@ -5,7 +5,8 @@ An always-on publisher for Cadence. Cadence runs on the laptop and keeps doing a
 It holds only:
 - the Instagram token, in `DATA_DIR/token.json`. Cadence sends its current token with every sync, and Cadence is the only one that refreshes it. `IG_ACCESS_TOKEN` is optional and only matters before the first sync.
 - the Cloudflare R2 keys (the same bucket Instagram already fetches Cadence's media from),
-- the schedule, in `DATA_DIR/schedule.csv`.
+- the schedule, in `DATA_DIR/schedule.csv`,
+- Cadence's trending-songs list, in `DATA_DIR/songs.json` (see [Trending songs](#trending-songs)).
 
 There's no database, Redis or AI.
 
@@ -98,11 +99,13 @@ Then restart the worker. Turning it off is the reverse: remove the lines and res
 
 | | | |
 |---|---|---|
-| `GET /health` | no auth | `{ ok, hasToken, pending, nextAt, lastSyncAt }` |
+| `GET /health` | no auth | `{ ok, hasToken, pending, nextAt, lastSyncAt, songs }` |
 | `POST /sync` | Bearer `API_KEY` | snapshot in (with `accessToken`); results out |
 | `GET /view` | login screen (`VIEW_USER` / `VIEW_PASS`) | page of the planned reels, played from R2 (`?all=1`: every post) |
 | `POST /handoff` | Bearer `API_KEY` | one post, "post it now"; answers `PENDING` (taken), `PUBLISHING`, `PUBLISHED`, `UNCONFIRMED` or `FAILED` |
 | `PUT /media?key=…` | Bearer `API_KEY` | raw JPEG/PNG/WebP/MP4, only for keys of a pending post |
+| `PUT /songs` | Bearer `API_KEY` | `{ igUserId, songs, research }`: Cadence's trending-songs list, replaces the one held |
+| `GET /view/songs` | login screen | the trending songs, each with its sample Reel |
 | `GET /schedule` | Bearer `API_KEY` | every row, plus the token's kind and when it last changed (never the token) |
 
 ### The CSV
@@ -137,3 +140,9 @@ Set `VIEW_USER` and `VIEW_PASS` (12+ characters) in `.env`, restart the twin, th
 The page lists the reels waiting to go out, plays each one from R2, and shows the last 7 days below. **All posts** also shows image and carousel posts. Lists over 10 entries come in pages (10, 20 or 50 rows, or **View all**), as in Cadence. **Calendar** shows a month at a time in your own time zone; click a post to play it.
 
 **Publish now** (on a waiting post, in the list or the calendar) has the twin post it at once, before its time and without the usual 60 seconds between posts. Cadence records it as published by the twin on its next sync, so it isn't posted again at its time. If Instagram refuses it, the post stays on the schedule at its original time and the card shows why.
+
+## Trending songs
+
+Cadence's **R&D → Trending songs** list (Malayalam songs and BGMs popular on Reels, found by Claude or marked by you) is pushed here with `PUT /songs`: on the next tick after the list changes, at each of the four daily syncs, and when you press **Sync** on that page in Cadence. Each push replaces the whole list, which is kept in `DATA_DIR/songs.json` across restarts. A push isn't a schedule sync, so it never changes a post and doesn't count as Cadence being on.
+
+Sign in and open **Songs** in the top bar (`/view/songs`). Each song has its sample Reel, a search on Instagram and the page Claude found it on. Use it for a post sent to the phone when the laptop is off: add the song from Instagram's music library. Only instagram.com Reel, post and audio links are kept as samples, and only web links as sources.

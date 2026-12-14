@@ -343,3 +343,39 @@ test('without VIEW_USER / VIEW_PASS the UI is off and publishing still runs', as
   await stopTwin();
   await startTwin();
 });
+
+test('trending songs: Cadence pushes the list, the Songs page shows it, bad links are dropped', async () => {
+  const base = `http://127.0.0.1:${port}`;
+  const put = (body, auth) => api('PUT', '/songs', JSON.stringify(body), auth);
+  const songs = [
+    { id: 's1', title: 'Pavizha Mazha', film: 'Athiran · P. S. Jayhari', kind: 'song', mood: 'soft romantic', sampleReel: 'https://www.instagram.com/reel/ABC123/?igsh=track', sourceUrl: 'https://example.com/charts', by: 'claude', addedAt: new Date().toISOString(), seenAt: new Date().toISOString() },
+    { id: 's2', title: 'Theme <b>BGM</b>', film: null, kind: 'bgm', mood: null, sampleReel: 'javascript:alert(1)', sourceUrl: 'javascript:alert(2)', by: 'owner' },
+  ];
+  assert.equal((await put({ igUserId: IGU, songs }, 'wrong-secret-0123456789abcd')).status, 401);
+  assert.equal((await put({ igUserId: 'other', songs })).status, 409);
+  assert.equal((await put({ igUserId: IGU, songs: [{ title: '' }] })).status, 400);
+  const ok = await put({ igUserId: IGU, songs, research: { at: new Date().toISOString(), summary: 'Rain melodies are back.' } });
+  assert.deepEqual(ok.body, { ok: true, songs: 2 });
+  assert.equal((await (await fetch(base + '/health')).json()).songs, 2);
+
+  // signed out: to the login screen, back to the songs after
+  const out = await fetch(base + '/view/songs', { redirect: 'manual' });
+  assert.equal(out.headers.get('location'), '/login?next=%2Fview%2Fsongs');
+  const signIn = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: VIEW_USER, password: VIEW_PASS, next: '/view/songs' }) });
+  assert.equal(signIn.headers.get('location'), '/view/songs');
+  const cookie = signIn.headers.get('set-cookie').split(';')[0];
+  const html = await (await fetch(base + '/view/songs', { headers: { Cookie: cookie } })).text();
+  assert.match(html, /Pavizha Mazha/);
+  assert.match(html, /href="https:\/\/www\.instagram\.com\/reel\/ABC123\/"/); // tracking dropped
+  assert.match(html, /Rain melodies are back\./);
+  assert.match(html, /Theme &lt;b&gt;BGM&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /javascript:/);
+  assert.match(html, /aria-current="page">Songs</);
+
+  // kept across a restart; a new push replaces the list
+  await stopTwin();
+  await startTwin();
+  assert.match(await (await fetch(base + '/view/songs', { headers: { Cookie: cookie } })).text(), /Pavizha Mazha/);
+  await put({ igUserId: IGU, songs: [] });
+  assert.match(await (await fetch(base + '/view/songs', { headers: { Cookie: cookie } })).text(), /No songs yet/);
+});
